@@ -6,6 +6,29 @@
 
 ---
 
+## 零、Dolly 原始模板壳原文与双层壳机制
+
+AdaptEval 的 `dolly_random_5k.json` 每条样本的 `instruction` 字段均硬编码包裹了一层 **Alpaca 风格的固定指令模板壳**。以本文实测样例 `source_index = 296` 为例，其原始 JSON 中的 `instruction` 字段完整原文如下：
+
+```text
+Below is an instruction that describes a task. Write a response that appropriately completes the request.
+
+### Instruction:
+what is a dog?
+
+### Response:
+```
+
+送入模型推理或 TLM 适应时，外层还会再套一层模型原生聊天模板（如 Llama 的 `<|start_header_id|>user<|end_header_id|> ... <|eot_id|><|start_header_id|>assistant<|end_header_id|>` 或 Qwen 的 `<|im_start|>user ... <|im_end|><|im_start|>assistant`），构成**“原生聊天模板 + Alpaca 固定壳”的双层壳结构**：
+
+- **前导固定壳**：`Below is an instruction that describes a task. Write a response that appropriately completes the request.\n\n### Instruction:\n`
+- **随样本变化的正文**：仅中间的问题文本（如 `what is a dog?`）
+- **结尾固定壳**：`\n\n### Response:\n`（紧接用户轮次结束符 `<|eot_id|>` / `<|im_end|>`）
+
+**机制与 `v7_content` 剥离验证**：TLM 原版使用 `labels = input_ids` 对整段输入做自回归语言建模，5000 条样本反复出现完全相同的 `### Response:\n` + 结束符后缀，在 `lr=5e-5` 下被迅速过拟合——`llama3b` 生成时习惯性带出 `### Response:` 前缀，`qwen3b` 则习得“`### Response:\n` 后直接吐结束符”从而大面积空答。前期诊断实验 `tlm_offline_v7_content`（`--train-target content`，训练前剥离上述 Alpaca 模板壳、评测仍用原 prompt，基于 Gaussian 初始化）在 `llama3b/dolly` 上将分数从 `0.2407` 恢复至 `0.3393`（超过 Source `0.3333`）；在 `qwen3b/dolly` 上将空答降至 0，但在 800–900 样本窗口触发重复输出告警（`7/100`）而中止。
+
+---
+
 ## 一、`llama3b / dolly_5k` 统计与同题实测样例
 
 > 样例题目 `source_index = 296`：`what is a dog?`（标准答案：`The dog is a domesticated descendant of the wolf...`）
