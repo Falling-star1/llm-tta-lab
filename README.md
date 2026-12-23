@@ -4,6 +4,8 @@
 
 ## 当前阶段
 
+研究进展 · [大创研究路线](docs/research/README.md) · [实验一：梯度主子空间与进度](docs/research/experiment-01/README.md)
+
 - **基线复现已完成（30/30 格全部 `OK`，零坍塌）**：四类熵最小化基线统一适配 RMSNorm `gamma`（FP32），TLM 对齐官方代码默认 Kaiming 初始化；Dolly 统一剥离 AdaptEval 冗余 Alpaca 模板壳（`dolly_clean_5k`），消除原带壳下的拒答坍塌与模板/空答过拟合。
 - **权威分数不在此页重复维护**，一律以 [基线总表](docs/基线总表.md) 为准；任务进度见 [GitHub Projects 看板](https://github.com/users/Falling-star1/projects/1)。
 
