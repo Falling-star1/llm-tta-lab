@@ -29,6 +29,7 @@ def concentration(s, ks=(1, 5, 10, 25, 50, 64, 128)):
 
 
 def _gini(x):
+    x = np.sort(np.asarray(x, dtype=np.float64))
     n = len(x)
     if n == 0 or not x.sum() > 0:
         return float("nan")

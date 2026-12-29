@@ -92,51 +92,73 @@ def group_a(G, pool, hold, diag):
     cross = G[np.ix_(hold, pool)]
     hold_norm2 = diag[hold]
     n = len(pool)
+    d_pool = np.sqrt(np.maximum(np.diag(G_pool), 1e-300))
+    d_hold = np.sqrt(np.maximum(diag[hold], 1e-300))
+    G_unit = G_pool / np.outer(d_pool, d_pool)
+    cross_unit = cross / np.outer(d_hold, d_pool)
+    unit_norm2 = np.ones_like(hold_norm2)
 
     out = dict(n_pool=int(n), n_holdout=int(len(hold)))
     out["spectra"] = {}
-    for name, M in (("raw", G_pool), ("centered", Gc_pool), ("perp", Gp_pool)):
+    for name, M in (("raw", G_pool), ("centered", Gc_pool), ("perp", Gp_pool), ("unit", G_unit)):
         sp = _spectra(M)
         out["spectra"][name] = dict(energy=sp["energy"], eff_rank=sp["eff_rank"],
                                     mp_global=geo.mp_rank(sp["lam"], n, DIM, 32))
 
     out["halves"] = {}
     h1, h2 = pool[: n // 2], pool[n // 2:]
-    for name in ("raw", "centered"):
+    for name in ("raw", "centered", "unit"):
         M1 = G[np.ix_(h1, h1)]
         M2 = G[np.ix_(h2, h2)]
         if name == "centered":
             M1, M2 = _center(M1), _center(M2)
+        elif name == "unit":
+            u1 = np.sqrt(np.maximum(np.diag(M1), 1e-300))
+            u2 = np.sqrt(np.maximum(np.diag(M2), 1e-300))
+            M1 = M1 / np.outer(u1, u1)
+            M2 = M2 / np.outer(u2, u2)
         lam1, V1 = geo.spectrum(M1)
         lam2, V2 = geo.spectrum(M2)
         G12 = G[np.ix_(h1, h2)]
+        if name == "unit":
+            G12 = G12 / np.outer(u1, u2)
         out["halves"][name] = {}
         for k in (1, 5, 10, 25):
             ov = geo.overlap(G12, V1, lam1, k, V2, lam2, k)
             out["halves"][name][str(k)] = float(ov.mean()) if len(ov) else float("nan")
 
     out["retention"] = {}
-    for name, M, centered in (("raw", G_pool, False), ("centered", Gc_pool, True),
-                              ("perp", Gp_pool, False)):
+    for name, M, cross_m, norm_m in (
+            ("raw", G_pool, cross, hold_norm2),
+            ("centered", Gc_pool, cross, hold_norm2),
+            ("perp", Gp_pool, cross, hold_norm2),
+            ("unit", G_unit, cross_unit, unit_norm2)):
         lam, V = geo.spectrum(M)
         out["retention"][name] = {}
         for r in R_LIST:
-            rr = geo.retention(cross, V, lam, r, hold_norm2)
+            rr = geo.retention(cross_m, V, lam, r, norm_m)
             out["retention"][name][str(r)] = float(rr.mean())
     return out, dict(G_pool=G_pool, Gc_pool=Gc_pool, c_pool=c_pool, Gp_pool=Gp_pool,
-                     cross=cross, hold_norm2=hold_norm2)
+                     G_unit=G_unit, cross=cross, hold_norm2=hold_norm2,
+                     cross_unit=cross_unit, unit_norm2=unit_norm2)
 
 
 def group_b(G_pool, c_pool, cross, hold_norm2, ce):
+def group_b(parts, ce):
+    G_pool = parts["G_pool"]
+    c_pool = parts["c_pool"]
     groups = fea.quartile_groups(ce)
     out, per_sample = {}, {}
-    for name, centered in (("centered", True), ("raw", False)):
-        M = _center(G_pool) if centered else G_pool
+    for name, base, centered, cross_m, norm_m in (
+            ("centered", G_pool, True, parts["cross"], parts["hold_norm2"]),
+            ("raw", G_pool, False, parts["cross"], parts["hold_norm2"]),
+            ("unit", parts["G_unit"], False, parts["cross_unit"], parts["unit_norm2"])):
+        M = _center(base) if centered else base
         lam, V = geo.spectrum(M)
-        res = att.per_sample(G_pool, c_pool, V, lam, PRIMARY_R, centered)
+        res = att.per_sample(base, c_pool, V, lam, PRIMARY_R, centered)
         s, rho = res["s"], res["rho"]
         per_sample[name] = dict(rho=rho, s=s)
-        cos = att.pairwise_cosine(G_pool)
+        cos = att.pairwise_cosine(base)
         within = {}
         for qname, ix in groups.items():
             sub = cos[np.ix_(ix, ix)]
@@ -154,9 +176,9 @@ def group_b(G_pool, c_pool, cross, hold_norm2, ce):
             rho_by_quartile={q: float(rho[ix].mean()) for q, ix in groups.items()},
             s_by_quartile={q: float(s[ix].sum()) for q, ix in groups.items()},
             cos_within=within, cos_between=cross_cos,
-            groups=att.group_summary(G_pool, res["A"], res["R"], groups),
-            subset=att.subset_sufficiency(G_pool, c_pool, V, lam, PRIMARY_R, s, KS_FRACS,
-                                          cross, hold_norm2, centered),
+            groups=att.group_summary(base, res["A"], res["R"], groups),
+            subset=att.subset_sufficiency(base, c_pool, V, lam, PRIMARY_R, s, KS_FRACS,
+                                          cross_m, norm_m, centered),
         )
     return out, per_sample, groups
 
@@ -301,7 +323,7 @@ def write_report(out, R):
     lines.append("")
     lines.append("| 口径 | top-1 | top-5 | top-10 | top-25 | 有效秩 | MP 秩(全局) |")
     lines.append("|---|---:|---:|---:|---:|---:|---:|")
-    for name in ("raw", "centered", "perp"):
+    for name in ("raw", "centered", "perp", "unit"):
         sp = a["spectra"][name]
         e = sp["energy"]
         lines.append(f"| {name} | {e['1']:.4f} | {e['5']:.4f} | {e['10']:.4f} | {e['25']:.4f} | "
@@ -311,20 +333,20 @@ def write_report(out, R):
     lines.append("")
     lines.append("| 口径 | " + " | ".join(f"r={r}" for r in R_LIST) + " |")
     lines.append("|---|" + "---:|" * len(R_LIST))
-    for name in ("raw", "centered", "perp"):
+    for name in ("raw", "centered", "perp", "unit"):
         lines.append(f"| {name} | " + " | ".join(f"{a['retention'][name][str(r)]:.4f}" for r in R_LIST) + " |")
     lines.append("")
     lines.append("池拆半重合（主角余弦平方均值）：")
     lines.append("")
     lines.append("| 口径 | k=1 | k=5 | k=10 | k=25 |")
     lines.append("|---|---:|---:|---:|---:|")
-    for name in ("raw", "centered"):
+    for name in ("raw", "centered", "unit"):
         h = a["halves"][name]
         lines.append(f"| {name} | {h['1']:.4f} | {h['5']:.4f} | {h['10']:.4f} | {h['25']:.4f} |")
     lines.append("")
     lines.append("## B 组 · 归属（中心化，r=%d）" % PRIMARY_R)
     lines.append("")
-    for name in ("centered", "raw"):
+    for name in ("centered", "raw", "unit"):
         item = b[name]
         conc = item["concentration"]
         lines.append(f"### {name}")
@@ -450,8 +472,7 @@ def analyze(source, out, figures=False, blocks=True, source_cache=None):
     A, parts = group_a(G, pool, hold, diag)
     samples_pool = [samples[i] for i in pool]
     ce_pool = np.array([s["ce"] for s in samples_pool], dtype=np.float64)
-    B, per_sample, groups = group_b(parts["G_pool"], parts["c_pool"], parts["cross"],
-                                    parts["hold_norm2"], ce_pool)
+    B, per_sample, groups = group_b(parts, ce_pool)
     C, cols = group_c(parts["G_pool"], parts["cross"], parts["hold_norm2"], samples_pool,
                       groups, per_sample)
     if source_cache:
@@ -480,7 +501,9 @@ def analyze(source, out, figures=False, blocks=True, source_cache=None):
                          rho_centered=float(per_sample["centered"]["rho"][i]),
                          s_centered=float(per_sample["centered"]["s"][i]),
                          rho_raw=float(per_sample["raw"]["rho"][i]),
-                         s_raw=float(per_sample["raw"]["s"][i])))
+                         s_raw=float(per_sample["raw"]["s"][i]),
+                         rho_unit=float(per_sample["unit"]["rho"][i]),
+                         s_unit=float(per_sample["unit"]["s"][i])))
     write_csv(out / "attribution.csv", rows)
     write_csv(out / "estimator_constants.csv", D["constants"])
     write_csv(out / "blocks.csv", D.get("blocks", []))

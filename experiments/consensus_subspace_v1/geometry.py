@@ -103,7 +103,7 @@ def mp_rank(lam_gram, n, d, r_max):
                 tau=float(tau), spikes=spikes, r_max=int(r_max), r=int(min(r_max, spikes)))
 
 
-def clip_rank(lam, r, rel=1e-12):
+def clip_rank(lam, r, rel=1e-8):
     top = float(lam[0]) if len(lam) else 0.0
     if not top > 0:
         return 0
@@ -132,7 +132,10 @@ def retention(cross, V, lam, r, norm2):
         return np.zeros(cross.shape[0])
     W = (V[:, :r] / np.sqrt(lam[:r])).T
     coef = cross @ W.T
-    return (coef ** 2).sum(1) / np.maximum(norm2, 1e-300)
+    out = (coef ** 2).sum(1) / np.maximum(norm2, 1e-300)
+    if not np.all(np.isfinite(out)) or float(np.max(out)) > 1.001:
+        raise ArithmeticError("Retention above 1: rank-deficient subspace")
+    return out
 
 
 def overlap(G12, V1, lam1, r1, V2, lam2, r2):
