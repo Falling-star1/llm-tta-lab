@@ -209,11 +209,11 @@ def source_em(source_jsonl, order):
     metrics = {}
     for line in path.read_text(encoding="utf8").splitlines():
         row = json.loads(line)
-        metrics[row["source_index"]] = row
+        metrics[int(row["source_index"])] = row
     out = {}
     for i in order:
         row = metrics.get(i, {})
-        out[i] = float(row.get("metric", float("nan")))
+        out[i] = float(row.get("score", float("nan")))
     return out
 
 

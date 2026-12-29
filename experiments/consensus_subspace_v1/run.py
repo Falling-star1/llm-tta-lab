@@ -175,7 +175,8 @@ def execute_analyze(args):
         R = analyze(args.source, out, figures=args.figures, blocks=not args.skip_blocks,
                     source_cache=args.source_cache)
         result.update(execution_status="SUCCEEDED", quality_status="PASS",
-                      verdicts=R["verdicts"], gate=R["gate"])
+                      verdicts=R["verdicts"], gate=R["gate"],
+                      code=manifest(Path(__file__).parent, SOURCES))
     except BaseException as exc:
         result.update(error=f"{type(exc).__name__}: {exc}")
         raise
