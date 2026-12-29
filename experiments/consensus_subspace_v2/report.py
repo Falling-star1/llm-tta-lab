@@ -225,7 +225,7 @@ def screen(records, pairs, ctx, dataset, seed=SEED):
     return dict(correlations=corr, rules=rules)
 
 
-def batch64_section(path_dir, records, pairs, dim, pool_ctx):
+def batch64_section(path_dir, records, pairs, dim, pool_ctx, q_dir):
     path = os.path.join(path_dir, "grads_input_b64.npy")
     X64 = np.load(path, mmap_mode="r")
     X64 = np.asarray(X64, dtype=np.float32)
@@ -241,7 +241,7 @@ def batch64_section(path_dir, records, pairs, dim, pool_ctx):
         mp=mp_rank(lam64, n64, dim, R_MAX),
         mp_top={str(k): mp_top_share(n64, dim, k) for k in ENERGY_KS},
         random_share={str(r): float(r) / float(dim) for r in R_LIST})
-    Xq = np.load(os.path.join(path_dir, "grads_input.npy"), mmap_mode="r")
+    Xq = np.load(os.path.join(q_dir, "grads_input.npy"), mmap_mode="r")
     total = Xq.shape[0]
     cross_q = np.empty((n64, total), dtype=np.float64)
     for i in range(0, total, BLOCK):
@@ -378,7 +378,7 @@ def run(out, source, milestone, batch64):
 
     dataset_rows = contracts.load_records()
     dataset = {}
-    for row in dataset_rows:
+    for row in dataset_rows.values():
         dataset[row["source_index"]] = features.text_features(row)
     report["screening"] = {}
     for loss in contracts.LOSSES:
@@ -388,7 +388,7 @@ def run(out, source, milestone, batch64):
 
     if batch64:
         report["batch64"] = batch64_section(batch64, records["milestone"], pairs, dims["milestone"],
-                                            contexts["milestone_input"])
+                                            contexts["milestone_input"], dirs["milestone"])
         print("[analyse] batch64 done", flush=True)
 
     with open(os.path.join(out, "report.json"), "w", encoding="utf-8") as handle:
