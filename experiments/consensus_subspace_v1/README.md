@@ -1,7 +1,8 @@
 # consensus_subspace_v1 · 实验一（共性分析）
 
 对应研究总纲（PR #24）、Issue #14 与 #25–#31 的实验一线。执行定义见 [PROTOCOL.md](PROTOCOL.md)。
-本目录是待审实现，当前只做了本地静态核查；**服务器执行需当次放行**。
+2026-12-29 完成采集（`consensus-v1-collect768-20261229-06`）与分析（`consensus-v1-analyze-20261229-11`）；
+2026-12-30 依独立复审做了分析侧修订（PROTOCOL 第 8 节，v1.1），采集数据不变。
 
 ## 文件与入口
 
@@ -53,7 +54,7 @@ python run.py analyze \
 
 `settings.json`（含 `order`、`roles`、`order_sha`、代码清单）、`gradients.npy`（768×663552 FP32）、`samples.jsonl`（CE/PPL/长度/NLL 统计/文本特征/范数）、`checks.jsonl`、`parameters.json`、`final.json`、`block_norms.npy`、`block_layout.json`、`artifacts.json`、`metrics.json`。
 
-分析产物：`analysis.json`、`REPORT.md`、`gram.npy`、`attribution.csv`、`spectra.csv`、`retention.csv`、`halves.csv`、`selection_curve.csv`、`sensitivity.csv`、`blocks.csv`、`estimator_constants.csv`、`attribution_centered.npy`（有 matplotlib 时另出 `spectrum.png`、`selection_curve.png`、`cosine_order.png`）。
+分析产物：`analysis.json`、`REPORT.md`、`gram.npy`、`attribution.csv`、`spectra.csv`、`retention.csv`、`null_retention.csv`、`halves.csv`、`selection_curve.csv`、`sensitivity.csv`、`blocks.csv`、`estimator_constants.csv`、`attribution_centered.npy`（有 matplotlib 时另出 `spectrum.png`、`selection_curve.png`、`cosine_order.png`）。
 
 ## 与 gs1 的口径差异（写报告时必须带上）
 

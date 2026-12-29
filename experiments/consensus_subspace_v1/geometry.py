@@ -31,6 +31,20 @@ def numeric_gate(X, G, pairs=512, seed=20261229, tol=1e-5):
     return dict(pairs=int(pairs), max_abs=worst, scale=scale, relative=rel)
 
 
+def full_gate(X, G, rows=None, tol=1e-5):
+    """Recompute the Gram of the selected rows in float64 and compare element-wise."""
+    n = G.shape[0]
+    rows = np.arange(n) if rows is None else np.asarray(rows)
+    A = np.asarray(X[rows], dtype=np.float64)
+    ref = A @ A.T
+    obs = np.asarray(G[np.ix_(rows, rows)], dtype=np.float64)
+    scale = float(np.max(np.abs(ref)))
+    dev = float(np.max(np.abs(ref - obs)))
+    rel = dev / scale if scale > 0 else float("inf")
+    if rel > tol:
+        raise ArithmeticError(f"Gram float64 gate failed: {rel:.3e}")
+    return dict(rows=int(len(rows)), max_abs=dev, scale=scale, relative=rel)
+
 def centered_from(G):
     """Gc = (X - mu)(X - mu)^T from G alone. c_i = x_i . mu."""
     n = G.shape[0]
@@ -95,6 +109,36 @@ def mp_median(gamma, points=20001):
     return float(np.interp(0.5, cdf / total, t))
 
 
+def _mp_grid(ratio, points=20001):
+    if not 0 < ratio < 1:
+        raise ValueError("ratio must be in (0, 1)")
+    lo = (1.0 - math.sqrt(ratio)) ** 2
+    hi = (1.0 + math.sqrt(ratio)) ** 2
+    th = np.linspace(0.0, math.pi / 2, points)
+    t = lo + (hi - lo) * np.sin(th) ** 2
+    dt = 2.0 * (hi - lo) * np.sin(th) * np.cos(th)
+    dens = (np.sqrt(np.maximum((hi - t) * (t - lo), 0.0))
+            / (2.0 * math.pi * ratio * np.maximum(t, 1e-300)) * dt)
+    cdf = np.cumsum(dens)
+    total = float(cdf[-1])
+    if not total > 0:
+        raise ValueError("Degenerate Marchenko-Pastur grid")
+    return cdf / total, t
+
+
+def mp_quantiles(ratio, qs, points=20001):
+    """Quantiles of the non-zero Marchenko-Pastur law with ratio = n/d."""
+    cdf, t = _mp_grid(ratio, points)
+    return np.interp(np.asarray(qs, dtype=np.float64), cdf, t)
+
+
+def mp_top_share(n, d, k):
+    """Expected top-k energy share under an isotropic null with n samples in d dimensions."""
+    qs = (np.arange(n, 0, -1) - 0.5) / n
+    lam = mp_quantiles(n / d, qs)
+    return float(lam[:min(k, n)].sum() / lam.sum())
+
+
 def mp_rank(lam_gram, n, d, r_max):
     """MGP bulk-edge rank estimate on the eigenvalues of a (centred) n x n Gram."""
     gamma = d / n
@@ -105,7 +149,9 @@ def mp_rank(lam_gram, n, d, r_max):
     tau = sigma2 * (1.0 + math.sqrt(gamma)) ** 2
     spikes = int((lam > tau).sum()) if tau > 0 else 0
     return dict(gamma=float(gamma), m_gamma=m, median_lambda=med, sigma2=float(sigma2),
-                tau=float(tau), spikes=spikes, r_max=int(r_max), r=int(min(r_max, spikes)))
+                tau=float(tau), spikes=spikes, r_max=int(r_max),
+                saturated=bool(spikes >= r_max), rank_cap=int(n - 1),
+                r=int(min(r_max, spikes)))
 
 
 def clip_rank(lam, r, rel=1e-8):
@@ -143,7 +189,10 @@ def split_components(G, c, V, lam, r, centered):
 def retention(cross, V, lam, r, norm2, shift=None):
     """Squared projection ratio of held-out gradients onto a subspace built from the pool.
 
-    shift: optional per-row (g_i . mu) of the holdout rows, required when the basis is centred.
+    For a centred basis W = V/sqrt(lam), W has zero column sums (the centred Gram has zero
+    row sums), so W @ (cross - shift) == W @ cross: the shift term cancels and the result is
+    the plain projection ratio on the original gradients. shift is accepted only to keep the
+    call sites explicit.
     """
     r = clip_rank(lam, r)
     if r == 0:
@@ -181,3 +230,33 @@ def eff_samples(shares):
     s = np.asarray(shares, dtype=np.float64)
     s = s[s > 0]
     return float(1.0 / (s ** 2).sum()) if len(s) else float("nan")
+
+
+def random_subspace_retention(cross, lam, V, r, norm2, draws=200, seed=20261229):
+    """Null: mean holdout retention of r random orthonormal directions in the pool's span.
+
+    Directions are drawn inside span(V[:, :k]) with the same orthonormal basis as the real
+    estimator (u_j = X^T v_j / sqrt(lam_j)). Only eigenvalues above the clipped rank threshold
+    enter k; otherwise numerical noise eigenvalues would be divided by a near-zero sqrt(lam)
+    and the coordinates would blow up.
+    """
+    k = clip_rank(lam, len(lam))
+    r = min(clip_rank(lam, r), k)
+    if r == 0 or k < r:
+        return dict(mean=float("nan"), sd=float("nan"), q95=float("nan"), max=float("nan"),
+                    draws=int(draws))
+    X = np.asarray(cross, dtype=np.float64) @ V[:, :k]
+    X = X / np.sqrt(lam[:k])[None, :]
+    w = 1.0 / np.maximum(np.asarray(norm2, dtype=np.float64), 1e-300)
+    rng = np.random.default_rng(seed)
+    means = np.empty(draws, dtype=np.float64)
+    for i in range(draws):
+        Q, _ = np.linalg.qr(rng.standard_normal((k, r)))
+        means[i] = float((((X @ Q) ** 2).sum(1) * w).mean())
+    return dict(mean=float(means.mean()), sd=float(means.std(ddof=1)) if draws > 1 else 0.0,
+                q95=float(np.quantile(means, 0.95)), max=float(means.max()), draws=int(draws))
+
+
+def null_overlap(k, d):
+    """Expected mean squared cosine between a fixed k-dim subspace and a random one."""
+    return float(k) / float(d)

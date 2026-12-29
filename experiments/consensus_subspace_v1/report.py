@@ -27,12 +27,13 @@ def jsonable(value):
         return {str(k): jsonable(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [jsonable(v) for v in value]
-    if isinstance(value, (np.floating, np.integer)):
-        return float(value) if isinstance(value, np.floating) else int(value)
     if isinstance(value, np.ndarray):
         return jsonable(value.tolist())
-    if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
-        return None
+    if isinstance(value, (float, np.floating)):
+        v = float(value)
+        return None if (math.isnan(v) or math.isinf(v)) else v
+    if isinstance(value, np.integer):
+        return int(value)
     return value
 
 
@@ -130,6 +131,9 @@ def group_a(G, pool, hold, diag):
     out["retention"] = {}
     mu2 = float(G_pool.sum()) / (n * n)
     cross_perp = cross - np.outer(geo.mean_dot(cross), c_pool) / mu2
+    out["null_top_share"] = {str(k): geo.mp_top_share(n, DIM, k) for k in ENERGY_KS}
+    out["null_halves"] = {str(k): geo.null_overlap(k, DIM) for k in (1, 5, 10, 25)}
+    out["null_retention"] = {}
     for name, M, cross_m, norm_m in (
             ("raw", G_pool, cross, hold_norm2),
             ("centered", Gc_pool, cross, hold_norm2),
@@ -138,9 +142,12 @@ def group_a(G, pool, hold, diag):
         lam, V = geo.spectrum(M)
         shift = geo.mean_dot(cross) if name == "centered" else None
         out["retention"][name] = {}
+        out["null_retention"][name] = {}
         for r in R_LIST:
             rr = geo.retention(cross_m, V, lam, r, norm_m, shift=shift)
             out["retention"][name][str(r)] = float(rr.mean())
+            out["null_retention"][name][str(r)] = geo.random_subspace_retention(
+                cross_m, lam, V, r, norm_m, draws=200)
     return out, dict(G_pool=G_pool, Gc_pool=Gc_pool, c_pool=c_pool, Gp_pool=Gp_pool,
                      G_unit=G_unit, cross=cross, hold_norm2=hold_norm2,
                      cross_unit=cross_unit, unit_norm2=unit_norm2,
@@ -205,6 +212,7 @@ def group_c(G_pool, cross, hold_norm2, samples_pool, groups, per_sample, r=PRIMA
                                        rho_mean=float(rho[ix].mean()),
                                        s_sum=float(s[ix].sum())) for q, ix in groups.items()}
     masks = fea.rule_masks(cols["ce"], groups)
+    n_pool = G_pool.shape[0]
     rules = {}
     for name, mask in masks.items():
         ix = np.where(mask)[0]
@@ -212,15 +220,21 @@ def group_c(G_pool, cross, hold_norm2, samples_pool, groups, per_sample, r=PRIMA
             rules[name] = dict(n=int(len(ix)), skipped=True)
             continue
         score = fea.score_subset(G_pool, V, lam, r, ix, cross, hold_norm2, True)
+        if len(ix) >= n_pool:
+            baseline = fea.summarise([score])
+            rules[name] = dict(n=int(len(ix)), score=score, random=baseline, diagnostic_only=True)
+            continue
         baseline = fea.summarise([fea.score_subset(G_pool, V, lam, r, jx, cross, hold_norm2, True)
-                                  for jx in fea.same_size_random(G_pool.shape[0], len(ix))])
+                                  for jx in fea.same_size_random(n_pool, len(ix))])
         rules[name] = dict(n=int(len(ix)), score=score, random=baseline)
     low = masks["low_ppl_quartile"]
     length_matched = fea.summarise([
         fea.score_subset(G_pool, V, lam, r, ix, cross, hold_norm2, True)
         for ix in fea.length_matched_random(cols["tokens"], low)])
-    rules["length_matched_random"] = dict(n=int(low.sum()), random=length_matched)
+    rules["length_matched_random"] = dict(n=int(low.sum()), random=length_matched,
+                                          diagnostic_only=True)
     out["rules"] = rules
+    out["candidate_rules"] = [k for k in masks if not rules[k].get("diagnostic_only")]
     out["selection_curve"] = fea.selection_curve(G_pool, V, lam, r, cols["ce"], cross,
                                                  hold_norm2, True)
     return out, cols
@@ -242,12 +256,12 @@ def source_em(source_jsonl, order):
     return out
 
 
-def group_d(X, G, G_pool, cross, hold_norm2, offsets, sizes, pool, out_dir, blocks=True):
+def group_d(X, G, G_pool, cross, hold_norm2, offsets, sizes, pool, hold, out_dir, blocks=True):
     out = dict(constants=est.constants())
     Gc_pool, _ = geo.centered_from(G_pool)
     lam_pool, V_pool = geo.spectrum(Gc_pool)
-    out["mgp_global"] = est.mgp_on_gram(Gc_pool, len(pool), DIM, 32, cross, hold_norm2,
-                                        V_pool, lam_pool)
+    n = len(pool)
+    out["mgp_global"] = est.mgp_on_gram(Gc_pool, n, DIM, 32, cross, hold_norm2)
     out["mgp_global_at_n32"] = est.mgp_on_gram(_center(G_pool[:32, :32]), 32, DIM, 32)
     out["lcotta"] = {}
     shift_hold = geo.mean_dot(cross)
@@ -256,8 +270,7 @@ def group_d(X, G, G_pool, cross, hold_norm2, offsets, sizes, pool, out_dir, bloc
         out["lcotta"][str(r)] = dict(r=int(r), retention=float(rr.mean()))
     out["sensitivity_r"] = est.sensitivity_r(G_pool, cross, hold_norm2, centered=True)
     out["sensitivity_r_raw"] = est.sensitivity_r(G_pool, cross, hold_norm2, centered=False)
-    out["queue"] = est.summarise_queue(est.queue_simulation(G, ks=(10, 25, 50, 100),
-                                                            r=PRIMARY_R, step=8))
+    out["queue"] = est.summarise_queue(est.queue_simulation(G, ks=(10, 25, 50, 100), r=PRIMARY_R))
     if blocks:
         per_block = []
         Gb = np.empty((len(offsets), G.shape[0], G.shape[0]), dtype=np.float64)
@@ -266,10 +279,17 @@ def group_d(X, G, G_pool, cross, hold_norm2, offsets, sizes, pool, out_dir, bloc
             Gb[b] = (A @ A.T).astype(np.float64)
         for b, (off, size) in enumerate(zip(offsets, sizes)):
             sub = Gb[b][np.ix_(pool, pool)]
-            info = est.mgp_on_gram(_center(sub), len(pool), size, 32)
+            cb = Gb[b][np.ix_(hold, pool)]
+            nb = np.diag(Gb[b])[hold].copy()
+            info = est.mgp_on_gram(_center(sub), n, size, 32, cross=cb, norm2=nb)
             info["index"] = int(b)
             info["d"] = int(size)
             info["energy_share"] = float(np.trace(sub) / np.trace(G_pool))
+            lb, Vb = geo.spectrum(_center(sub))
+            base = geo.retention(cb, Vb, lb, PRIMARY_R, nb, shift=cb.sum(1) / n)
+            info["baseline_r20_retention"] = float(base.mean())
+            info["retention_over_baseline"] = (float(info["retention"]) / float(base.mean())
+                                               if base.mean() > 0 else None)
             info["half_retention_at_mp_rank"] = (est.half_split_retention(Gb[b][np.ix_(pool, pool)], info["r"])
                                                  if info["r"] > 0 else 0.0)
             info["half_retention_at_20"] = est.half_split_retention(Gb[b][np.ix_(pool, pool)], PRIMARY_R)
@@ -290,28 +310,51 @@ def verdicts(R):
     top = sub[str(KS_FRACS[1])]
     subset_ok = bool(top["rules"]["oracle"]["retention"] >= 0.8 * full_ret
                      and top["rules"]["oracle"]["retention"] > top["random"]["retention"]["q95"])
-    rules = R["C"]["rules"]
+    c = R["C"]
+    candidates = c["candidate_rules"]
     best, best_score = None, -1.0
-    for name, item in rules.items():
+    for name in candidates:
+        item = c["rules"][name]
         if "score" in item and item["score"]["retention"] > best_score:
             best, best_score = name, item["score"]["retention"]
-    random_q95 = rules[best]["random"]["retention"]["q95"] if best else float("nan")
+    random_q95 = c["rules"][best]["random"]["retention"]["q95"] if best else float("nan")
     selection_ok = bool(best is not None and best_score >= 0.7 * full_ret
                         and best_score > random_q95)
     d = R["D"]
     lc = d["lcotta"][str(PRIMARY_R)]
     mgp = d["mgp_global"]
-    estimator_ok = bool(lc["retention"] >= 0.8 * full_ret and not mgp["degenerate"])
+    sens = {row["r"]: row["retention"] for row in d["sensitivity_r"]}
+    at_rank = sens.get(int(mgp["r"]), float("nan"))
+    mgp_ok = bool(not mgp["saturated"] and at_rank > 0 and mgp["retention"] >= 0.8 * at_rank)
+    blocks = d.get("blocks")
+    block_ok = None
+    if blocks:
+        ratios = [b["retention_over_baseline"] for b in blocks
+                  if b.get("retention_over_baseline") is not None]
+        block_ok = dict(
+            n=int(len(blocks)),
+            saturated=int(sum(1 for b in blocks if b["saturated"])),
+            median_ratio=float(np.median(ratios)) if ratios else float("nan"),
+            ok=bool(ratios and np.median(ratios) >= 0.8 and
+                    sum(1 for b in blocks if b["saturated"]) < len(blocks)))
+    estimator_ok = bool(mgp_ok and (block_ok["ok"] if block_ok else True))
     return dict(
         structure=dict(ok=structure, centered_retention_top5=centered_ret5,
-                       half_overlap_top5=half5, thresholds=dict(retention=0.20, half=0.45)),
+                       half_overlap_top5=half5,
+                       null_top5_share=a["null_top_share"]["5"],
+                       null_retention_top5=a["null_retention"]["centered"]["5"]["mean"],
+                       thresholds=dict(retention=0.20, half=0.45)),
         subset_sufficiency=dict(ok=subset_ok, oracle_top10=top["rules"]["oracle"]["retention"],
                                 random_q95=top["random"]["retention"]["q95"],
-                                full_pool=full_ret),
+                                full_pool=full_ret,
+                                unit_oracle_top10=R["B"]["unit"]["subset"][str(KS_FRACS[1])]
+                                ["rules"]["oracle"]["retention"]),
         prefilter=dict(ok=selection_ok, best_rule=best, best_retention=best_score,
-                       random_q95=random_q95, full_pool=full_ret),
-        estimator=dict(ok=estimator_ok, lcotta_r20=lc["retention"], mgp_rank=mgp["r"],
-                       mgp_degenerate=mgp["degenerate"], full_pool=full_ret),
+                       random_q95=random_q95, full_pool=full_ret,
+                       candidates=list(candidates)),
+        estimator=dict(ok=estimator_ok, mgp_rank=mgp["r"], mgp_saturated=mgp["saturated"],
+                       mgp_retention=mgp["retention"], retention_at_rank=at_rank,
+                       mgp_ok=mgp_ok, lcotta_r20=lc["retention"], block=block_ok),
         negative_exit=("structure_failed" if not structure
                        else ("online_only" if not selection_ok else "prefilter_supported")),
     )
@@ -333,12 +376,24 @@ def write_report(out, R):
         lines.append(f"| {name} | {e['1']:.4f} | {e['5']:.4f} | {e['10']:.4f} | {e['25']:.4f} | "
                      f"{sp['eff_rank']:.2f} | {sp['mp_global']['r']} |")
     lines.append("")
+    null_share = a["null_top_share"]
+    lines.append("各向同性零模型 top-k 能量份额（同 n、d）：" + "，".join(
+        f"k={k} {null_share[str(k)]:.5f}" for k in ENERGY_KS))
+    lines.append("")
     lines.append("留出覆盖（均值）：")
     lines.append("")
     lines.append("| 口径 | " + " | ".join(f"r={r}" for r in R_LIST) + " |")
     lines.append("|---|" + "---:|" * len(R_LIST))
     for name in ("raw", "centered", "perp", "unit"):
         lines.append(f"| {name} | " + " | ".join(f"{a['retention'][name][str(r)]:.4f}" for r in R_LIST) + " |")
+    lines.append("")
+    lines.append("同口径随机 r 维子空间零模型（200 次）：")
+    lines.append("")
+    lines.append("| 口径 | " + " | ".join(f"r={r}" for r in R_LIST) + " |")
+    lines.append("|---|" + "---:|" * len(R_LIST))
+    for name in ("raw", "centered", "perp", "unit"):
+        lines.append(f"| {name} | " + " | ".join(
+            f"{a['null_retention'][name][str(r)]['mean']:.5f}" for r in R_LIST) + " |")
     lines.append("")
     lines.append("池拆半重合（主角余弦平方均值）：")
     lines.append("")
@@ -347,6 +402,8 @@ def write_report(out, R):
     for name in ("raw", "centered", "unit"):
         h = a["halves"][name]
         lines.append(f"| {name} | {h['1']:.4f} | {h['5']:.4f} | {h['10']:.4f} | {h['25']:.4f} |")
+    nh = a["null_halves"]
+    lines.append(f"| null k/d | {nh['1']:.2e} | {nh['5']:.2e} | {nh['10']:.2e} | {nh['25']:.2e} |")
     lines.append("")
     lines.append("## B 组 · 归属（中心化，r=%d）" % PRIMARY_R)
     lines.append("")
@@ -388,24 +445,25 @@ def write_report(out, R):
     lines.append(f"- 控制长度后 CE 与 s 的偏相关：{c['association']['ce']['partial_s_given_length']:.4f}；"
                  f"与 ρ：{c['association']['ce']['partial_rho_given_length']:.4f}")
     lines.append("")
-    lines.append("| 规则 | 选取数 | 留出覆盖 | 同规模随机均值 | 随机95分位 |")
-    lines.append("|---|---:|---:|---:|---:|")
+    lines.append("| 规则 | 选取数 | 留出覆盖 | 同规模随机均值 | 随机95分位 | 候选 |")
+    lines.append("|---|---:|---:|---:|---:|---|")
     for name, item in c["rules"].items():
+        flag = "诊断" if item.get("diagnostic_only") else "候选"
         if "score" in item:
             lines.append(f"| {name} | {item['n']} | {item['score']['retention']:.4f} | "
-                         f"{item['random']['retention']['mean']:.4f} | {item['random']['retention']['q95']:.4f} |")
+                         f"{item['random']['retention']['mean']:.4f} | {item['random']['retention']['q95']:.4f} | {flag} |")
         elif "random" in item:
             lines.append(f"| {name} | {item['n']} | - | {item['random']['retention']['mean']:.4f} | "
-                         f"{item['random']['retention']['q95']:.4f} |")
+                         f"{item['random']['retention']['q95']:.4f} | {flag} |")
     lines.append("")
-    lines.append("选择率–覆盖曲线（按输入 CE 排序取前 q）：")
+    lines.append("选择率–覆盖曲线（按输入 CE 升序/降序取前 q）：")
     lines.append("")
-    lines.append("| 比例 | 选取数 | 低 PPL 覆盖 | 随机均值 | 随机95分位 |")
-    lines.append("|---:|---:|---:|---:|---:|")
+    lines.append("| 比例 | 选取数 | 低 PPL 覆盖 | 高 PPL 覆盖 | 随机均值 | 随机95分位 |")
+    lines.append("|---:|---:|---:|---:|---:|---:|")
     for frac, row in c["selection_curve"].items():
         lines.append(f"| {frac} | {row['k']} | {row['low_ppl']['retention']:.4f} | "
+                     f"{row['high_ppl']['retention']:.4f} | "
                      f"{row['random']['retention']['mean']:.4f} | {row['random']['retention']['q95']:.4f} |")
-    lines.append("")
     if "source_em" in c:
         lines.append(f"- 离线诊断（Source EM × PPL 四分位，仅事后分析）：{c['source_em']}")
         lines.append("")
@@ -425,13 +483,14 @@ def write_report(out, R):
     mg = d["mgp_global"]
     lines.append(f"- MGP（全局中心化，n={a['n_pool']}，d={DIM}）：γ={mg['gamma']:.1f}，"
                  f"σ̂²={mg['sigma2']:.3e}，τ={mg['tau']:.3e}，spike={mg['spikes']}，r̂={mg['r']}，"
-                 f"留出覆盖 {mg['retention']:.4f}")
+                 f"饱和={mg['saturated']}，留出覆盖 {mg['retention']:.4f}")
     m32 = d["mgp_global_at_n32"]
-    lines.append(f"- MGP 原样（n=32 缓冲）：γ={m32['gamma']:.1f}，τ={m32['tau']:.3e}，r̂={m32['r']}")
+    lines.append(f"- MGP 原样（n=32 缓冲）：γ={m32['gamma']:.1f}，τ={m32['tau']:.3e}，"
+                 f"spike={m32['spikes']}，r̂={m32['r']}，饱和={m32['saturated']}")
     for r, item in d["lcotta"].items():
         lines.append(f"- LCoTTA 固定秩 r={r}（居中）：留出覆盖 {item['retention']:.4f}")
     lines.append("")
-    lines.append("### 队列模拟（θ₀ 固定）")
+    lines.append("### 队列模拟（θ₀ 固定，不重叠窗口 step=k）")
     lines.append("")
     lines.append("| k | 实际秩 | 窗口数 | 覆盖均值 | 覆盖最小 | 覆盖最大 | 相邻窗口重合均值 |")
     lines.append("|---:|---:|---:|---:|---:|---:|---:|")
@@ -441,12 +500,32 @@ def write_report(out, R):
                      f"{item['drift_mean']:.4f} |")
     lines.append("")
     if "blocks" in d:
+        lines.append("### 逐块 MGP（真实留出覆盖与同块 r=20 基线）")
+        lines.append("")
+        lines.append("| 块 | d | r̂ | 饱和 | 覆盖 | 基线 r=20 | 比 | 能量份额 | 半池@20 |")
+        lines.append("|---:|---:|---:|---|---:|---:|---:|---:|---:|")
+        for b in d["blocks"]:
+            ratio = b.get("retention_over_baseline")
+            ratio_txt = f"{ratio:.3f}" if ratio is not None else "-"
+            lines.append(f"| {b['index']} | {b['d']} | {b['r']} | {b['saturated']} | "
+                         f"{b['retention']:.4f} | {b['baseline_r20_retention']:.4f} | "
+                         f"{ratio_txt} | {b['energy_share']:.4f} | {b['half_retention_at_20']:.4f} |")
+        lines.append("")
         ranks = [b["r"] for b in d["blocks"]]
-        lines.append(f"- 逐块 MGP（n={a['n_pool']}）：r̂ 分布 min={min(ranks)} max={max(ranks)} "
-                     f"median={float(np.median(ranks)):.1f}，退化块数 {sum(1 for x in ranks if x == 0)}/72")
+        sat = sum(1 for b in d["blocks"] if b["saturated"])
+        lines.append(f"- 逐块 MGP（n={a['n_pool']}）：r̂ min={min(ranks)} max={max(ranks)} "
+                     f"median={float(np.median(ranks)):.1f}，饱和块数 {sat}/72，"
+                     f"退化块数 {sum(1 for x in ranks if x == 0)}/72")
         asis = [b["as_is_n32"]["r"] for b in d["blocks"]]
-        lines.append(f"- 逐块 MGP 原样 n=32：r̂ 分布 min={min(asis)} max={max(asis)}，"
-                     f"退化块数 {sum(1 for x in asis if x == 0)}/72")
+        lines.append(f"- 逐块 MGP 原样 n=32：r̂ min={min(asis)} max={max(asis)}，"
+                     f"饱和块数 {sum(1 for b in d['blocks'] if b['as_is_n32']['saturated'])}/72")
+        lines.append("")
+    if "block_coherence" in d:
+        bc = d["block_coherence"]
+        lines.append("### 块内秩因子相干性（每块 SVD 的首个输出侧与输入侧方向，跨样本平均绝对余弦）")
+        lines.append("")
+        lines.append(f"- u1 均值 {bc['u1_mean']:.4f}，v1 均值 {bc['v1_mean']:.4f}，"
+                     f"s1/s2 均值 {bc['s1_over_s2_mean']:.2f}")
         lines.append("")
     lines.append("## 判据结论")
     lines.append("")
@@ -470,6 +549,14 @@ def analyze(source, out, figures=False, blocks=True, source_cache=None):
     hold = np.arange(*roles["holdout"])
     G = geo.gram(X)
     gate = geo.numeric_gate(X, G)
+    gate_full = geo.full_gate(X, G, rows=pool)
+    norm_dev = float(np.max(np.abs(np.sqrt(np.maximum(np.diag(G), 0.0))
+                                    - np.array([s["norm"] for s in samples], dtype=np.float64)))
+                     / max(float(np.max(np.abs(np.diag(G)))), 1e-300))
+    if norm_dev > 1e-4:
+        raise ArithmeticError(f"diag(G) disagrees with sample norms: {norm_dev:.3e}")
+    gate["full_float64"] = gate_full
+    gate["diag_vs_norm_relative"] = norm_dev
     diag = np.diag(G).copy()
     np.save(out / "gram.npy", G.astype(np.float32), allow_pickle=False)
 
@@ -486,7 +573,13 @@ def analyze(source, out, figures=False, blocks=True, source_cache=None):
             C["source_em"] = {q: float(np.nanmean(vals[ix])) for q, ix in groups.items()}
             C["source_em"]["overall"] = float(np.nanmean(vals))
     D = group_d(X, G, parts["G_pool"], parts["cross"], parts["hold_norm2"],
-                offsets, sizes, pool, out, blocks=blocks)
+                offsets, sizes, pool, hold, out, blocks=blocks)
+    coh = att.block_coherence(X, offsets, sizes, shapes, pool)
+    D["block_coherence"] = dict(
+        u1_mean=float(np.mean([c["u1"] for c in coh])),
+        v1_mean=float(np.mean([c["v1"] for c in coh])),
+        s1_over_s2_mean=float(np.mean([c["s1_over_s2"] for c in coh])),
+        per_block=coh)
 
     R = dict(protocol=settings["protocol"], experiment_id=settings["experiment_id"],
              order_sha=settings["order_sha"], n=int(n), gate=gate, A=A, B=B, C=C, D=D)
@@ -516,9 +609,13 @@ def analyze(source, out, figures=False, blocks=True, source_cache=None):
               + [dict(mode="raw", **r) for r in D["sensitivity_r_raw"]])
     write_csv(out / "selection_curve.csv",
               [dict(frac=f, k=row["k"], low_ppl=row["low_ppl"]["retention"],
+                    high_ppl=row["high_ppl"]["retention"],
                     random_mean=row["random"]["retention"]["mean"],
                     random_q95=row["random"]["retention"]["q95"])
                for f, row in C["selection_curve"].items()])
+    write_csv(out / "null_retention.csv",
+              [dict(mode=name, r=r, null_mean=v["mean"], null_sd=v["sd"], null_q95=v["q95"])
+               for name, item in A["null_retention"].items() for r, v in item.items()])
     write_csv(out / "spectra.csv",
               [dict(mode=name, k=k, energy=val)
                for name, item in A["spectra"].items() for k, val in item["energy"].items()])
@@ -564,6 +661,8 @@ def _figures(out, R, parts, cols):
     fig, ax = plt.subplots(figsize=(6, 4))
     ax.plot([float(k) for k in keys], [curve[k]["low_ppl"]["retention"] for k in keys],
             marker="o", label="low PPL prefix")
+    ax.plot([float(k) for k in keys], [curve[k]["high_ppl"]["retention"] for k in keys],
+            marker="^", label="high PPL prefix")
     ax.plot([float(k) for k in keys], [curve[k]["random"]["retention"]["mean"] for k in keys],
             marker="s", label="same-size random")
     ax.set_xlabel("selection fraction")

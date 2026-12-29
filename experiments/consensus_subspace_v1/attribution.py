@@ -38,7 +38,7 @@ def _gini(x):
 
 
 def subset_sufficiency(G_pool, c_pool, V_full, lam_full, r, s, ks, cross, hold_norm2,
-                       centered, draws=20, seed=20261229):
+                       centered, draws=200, seed=20261229):
     """Rebuild the subspace from a subset of the pool and score it on the holdout."""
     rng = np.random.default_rng(seed)
     n = G_pool.shape[0]

@@ -40,19 +40,24 @@ def quartile_groups(values):
 
 
 def rule_masks(ce, quartile, threshold=3.0):
-    """Pre-registered label-free rules. All masks index the pool in frozen order."""
+    """Label-free rules. Mirrors both directions tested by the pre-registered amendment:
+    the low-PPL side (LCoTTA/ET-style) and the high-PPL side (TLM's base_ce>3 gate)."""
     ce = np.asarray(ce, dtype=np.float64)
     low = np.zeros(len(ce), dtype=bool)
     low[quartile["Q1"]] = True
+    high = np.zeros(len(ce), dtype=bool)
+    high[quartile["Q4"]] = True
     masks = {
         "low_ppl_quartile": low,
+        "high_ppl_quartile": high,
         "ce_le_3": ce <= threshold,
+        "ce_ge_3": ce >= threshold,
         "full": np.ones(len(ce), dtype=bool),
     }
     return masks
 
 
-def length_matched_random(tokens, target_mask, draws=20, seed=20261229):
+def length_matched_random(tokens, target_mask, draws=200, seed=20261229):
     """Random subsets whose token-length decile histogram matches target_mask as closely
     as the pool allows (shortfall is filled from the remaining non-target items)."""
     tokens = np.asarray(tokens, dtype=np.float64)
@@ -82,7 +87,7 @@ def length_matched_random(tokens, target_mask, draws=20, seed=20261229):
     return out
 
 
-def same_size_random(n, size, draws=20, seed=20261229):
+def same_size_random(n, size, draws=200, seed=20261229):
     rng = np.random.default_rng(seed)
     return [np.sort(rng.choice(n, size=size, replace=False)) for _ in range(draws)]
 
@@ -118,19 +123,24 @@ def summarise(scores):
 
 
 def selection_curve(G_pool, V_full, lam_full, r, ce, cross, hold_norm2,
-                    centered, fractions=(0.1, 0.25, 0.5, 0.75, 1.0), draws=20):
-    """Retention of the subspace rebuilt from a fraction of the pool, ranked by input CE."""
-    order = np.argsort(np.asarray(ce, dtype=np.float64), kind="stable")
-    n = len(order)
+                    centered, fractions=(0.1, 0.25, 0.5, 0.75, 1.0), draws=200):
+    """Retention of the subspace rebuilt from a fraction of the pool, ranked by input CE.
+
+    Both directions are reported: `low_ppl` takes the lowest-CE prefix, `high_ppl` the highest.
+    """
+    ce = np.asarray(ce, dtype=np.float64)
+    asc = np.argsort(ce, kind="stable")
+    desc = asc[::-1]
+    n = len(asc)
     rows = {}
     for frac in fractions:
         k = max(int(round(frac * n)), 2)
-        ix = np.sort(order[:k])
-        rows[str(frac)] = dict(k=int(k),
-                               low_ppl=score_subset(G_pool, V_full, lam_full, r, ix, cross,
-                                                    hold_norm2, centered),
-                               random=summarise([
-                                   score_subset(G_pool, V_full, lam_full, r, jx, cross,
-                                                hold_norm2, centered)
-                                   for jx in same_size_random(n, k, draws=draws)]))
+        row = dict(k=int(k))
+        for tag, order in (("low_ppl", asc), ("high_ppl", desc)):
+            ix = np.sort(order[:k])
+            row[tag] = score_subset(G_pool, V_full, lam_full, r, ix, cross, hold_norm2, centered)
+        row["random"] = summarise([
+            score_subset(G_pool, V_full, lam_full, r, jx, cross, hold_norm2, centered)
+            for jx in same_size_random(n, k, draws=draws)])
+        rows[str(frac)] = row
     return rows

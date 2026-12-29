@@ -21,19 +21,14 @@ def constants(ns=(32, 64, 128, 256, 512, 768), ds=(2048, 16384, 18432, 663552)):
     return rows
 
 
-def mgp_on_gram(G_centered, n, d, r_max, cross=None, norm2=None, V_full=None, lam_full=None):
+def mgp_on_gram(G_centered, n, d, r_max, cross=None, norm2=None):
     """Apply the MGP bulk-edge rank rule to one Gram block and score the resulting rank."""
     lam, V = spectrum(G_centered)
     info = mp_rank(lam, n, d, r_max)
-    info["rank_cap"] = int(n - 1)
     info["degenerate"] = bool(info["r"] == 0)
     if cross is not None and info["r"] > 0:
         rr = retention(cross, V, lam, info["r"], norm2, shift=cross.sum(1) / n)
         info["retention"] = float(rr.mean())
-        if V_full is not None:
-            ov = overlap(np.asarray(G_centered, dtype=np.float64), V, lam, info["r"],
-                         V_full, lam_full, info["r"])
-            info["overlap"] = float(ov.mean()) if len(ov) else float("nan")
     else:
         info["retention"] = 0.0
     return info
@@ -68,12 +63,12 @@ def sensitivity_r(G_pool, cross, hold_norm2, r_max=50, centered=True):
                         energy_share=float(lam[:r].sum() / lam.sum())))
     return out
 
+def queue_simulation(G_stream, ks=(10, 25, 50, 100), r=20, centered=True):
+    """Fixed-theta estimator behaviour with disjoint windows: build U from k gradients, score the next k.
 
-def queue_simulation(G_stream, ks=(10, 25, 50, 100), r=20, step=8, centered=True):
-    """Fixed-theta estimator behaviour: build U from the last k gradients, score the next block.
-
-    A centred window of k gradients spans rank at most k-1, so the requested rank is
-    clipped to the window's rank: a real estimator would return a degenerate basis instead.
+    A centred window of k gradients spans rank at most k-1, so the requested rank is clipped to
+    the window's rank. Windows do not overlap (step = k): with step < k the share of shared
+    samples alone would inflate the overlap between consecutive bases.
     """
     n = G_stream.shape[0]
     diag = np.diag(G_stream)
@@ -83,7 +78,7 @@ def queue_simulation(G_stream, ks=(10, 25, 50, 100), r=20, step=8, centered=True
         if r_eff < 1:
             continue
         previous = None
-        for t in range(k, n - step + 1, step):
+        for t in range(k, n - k + 1, k):
             ix = np.arange(t - k, t)
             G_w = G_stream[np.ix_(ix, ix)]
             if centered:
@@ -93,9 +88,10 @@ def queue_simulation(G_stream, ks=(10, 25, 50, 100), r=20, step=8, centered=True
             else:
                 G_use = G_w
             lam, V = spectrum(G_use)
-            cross_w = G_stream[np.arange(t, t + step)][:, ix]
+            nxt = np.arange(t, t + k)
+            cross_w = G_stream[np.ix_(nxt, ix)]
             shift = cross_w.sum(1) / k if centered else None
-            rr = retention(cross_w, V, lam, r_eff, diag[t:t + step], shift=shift)
+            rr = retention(cross_w, V, lam, r_eff, diag[t:t + k], shift=shift)
             item = dict(k=int(k), t=int(t), r=int(r_eff), retention=float(rr.mean()))
             if previous is not None:
                 p_ix, p_V, p_lam = previous

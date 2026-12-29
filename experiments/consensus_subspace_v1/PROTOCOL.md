@@ -99,3 +99,34 @@
 - `g_i` 经 FP16 缩放路径，与"直接 PPL 反传"存在约 0.26% 相对 L2 差异（#30 单题证据）；结论只在远大于该量级的效应上成立。
 - θ₀ 静态采集，不含参数漂移；在线追踪结论留到后续实验。
 - 单模型、单数据集；跨模型与跨领域复现另开 Issue。
+
+## 8. 修订 v1.1（2026-12-30，独立复审后）
+
+独立复审（只读 code-reviewer）判定「需重新设计采集」，并指出分析侧三处判据恒真/恒假与若干预注册缺项。本节记录在不改动采集数据、不改动 §2 梯度定义与 §3 样本计划的前提下所做的分析修订；**采集对象的局限另立实验处理**（见 §9）。
+
+### 8.1 判据修订（替换 §4 预注册判据的 estimator 与 prefilter 两条）
+
+- `estimator`：原实现只查 `r != 0`，且 `lcotta_r20` 与全池基线为同一数（恒真）。现改为：`MGP 的 r̂ 未饱和（spikes < r_max）且其在 r̂ 秩上的留出覆盖 ≥ 同秩全池基线 80%`，同时要求逐块 MGP 的「留出覆盖 / 同块 r=20 基线」中位数 ≥ 0.8 且未全部饱和。
+- `prefilter`：原候选集含 `full`，其同规模随机只能抽到全集导致 `best > q95` 恒假。现候选集只含 `low_ppl_quartile`、`high_ppl_quartile`、`ce_le_3`、`ce_ge_3`；`full`、`length_matched_random` 标为诊断项不参与判定。补上高 CE 方向（TLM 的 `base_ce>3` 取向）此前未评估的规则。
+- `structure`、`subset_sufficiency` 判据文本不变；补报各口径零模型分位数，结论只写「未达预注册阈值」。
+
+### 8.2 补项与修正
+
+1. 零模型：`geo.mp_top_share`（各向同性 MP 顶-k 能量份额）、`geo.random_subspace_retention`（同口径随机 r 维子空间，200 次）、`geo.null_overlap`（随机 k 维子空间主角余弦平方期望 k/d）。
+2. 逐块 MGP 补真实留出覆盖与同块 r=20 基线（原实现未传 `cross/norm2`，`retention` 为占位 0.0）；`overlap` 自重叠字段删除；`mgp_rank` 增加 `saturated` 标志。
+3. 队列模拟改为不重叠窗口（`step = k`，原 `step = 8` 时相邻窗口共享 k−step 个样本，重合度主要来自共享样本）。
+4. 随机重抽 20 → 200 次（`subset_sufficiency`、`same_size_random`、`length_matched_random`、`selection_curve`）。
+5. 选择率–覆盖曲线同时报低 CE 前缀与高 CE 前缀。
+6. 补跑预注册第 11 条 `block_coherence`（逐块 SVD 的 u1/v1/s1/s2）。
+7. Gram 闸门增加 float64 全块复算（`full_gate`）与 `diag(G)` 对 `samples.jsonl` 范数的校验；`retention` 的 docstring 更正 `shift` 为空操作的说明；`jsonable` 修 NaN 分支顺序。
+
+### 8.3 对结论表述的限制（写报告时必须带）
+
+- 本次采集是**逐题、输入困惑度、θ₀ 且 B=0、仅 LoRA B** 的梯度；LCoTTA 与 MGP 检验的是 batch 级、熵损失、θ_t 上的梯度，本项目 TLM 基线的损失在自生成前缀上。B=0 时 `∇_A = 0`，且多 token 求和后每块 `∂L/∂B` 的秩 ≤ 8（不是秩 1）。因此结论只能表述为「本口径下未达预注册阈值」，不得表述为「3B LLM 上不存在低维共同结构」。
+- 11 月 #14 旧数据（带模板壳、64 题池）给出过 39.74% / 0.4471 的相反量级；池大小、口径、模板都不同，不能直接归因，但说明结论对口径敏感，须做同池对照。
+
+## 9. 未做的下一步（需重新设计采集）
+
+- 与论文同对象：batch 级（项目基线 batch=2 或论文 batch=64，二者需定其一）、**适应损失**（自生成前缀上的损失或熵）、A+B 都参与、在 θ₀ 与若干适应步 θ_t 各采一次。
+- 同池对照「带 Alpaca 模板壳 vs 裸题」。
+- 跨模型（Llama-3.2-3B-Instruct）与跨领域（`dolly_clean_5k` 256 题）。
