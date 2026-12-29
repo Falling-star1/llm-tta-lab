@@ -59,6 +59,16 @@ def subset_sufficiency(G_pool, c_pool, V_full, lam_full, r, s, ks, cross, hold_n
     return out
 
 
+def centered_cross(G_pool, ix):
+    """Inner products between centred subset gradients and centred pool gradients.
+
+    <g_i - mu_sub, g_j - mu_pool> = G_ij - (g_i.mu_pool) - (mu_sub.g_j) + mu_sub.mu_pool,
+    all four terms readable from G_pool[ix, :] alone.
+    """
+    M = G_pool[ix, :]
+    return (M - M.mean(1, keepdims=True) - M.mean(0, keepdims=True) + M.mean())
+
+
 def _subset_score(G_pool, c_pool, V_full, lam_full, r, ix, cross, hold_norm2, centered):
     G_sub = G_pool[np.ix_(ix, ix)]
     if centered:
@@ -68,8 +78,10 @@ def _subset_score(G_pool, c_pool, V_full, lam_full, r, ix, cross, hold_norm2, ce
     else:
         G_use = G_sub
     lam, V = spectrum(G_use)
-    ov = overlap(G_pool[ix, :], V, lam, r, V_full, lam_full, r)
-    rr = retention(cross[:, ix], V, lam, r, hold_norm2)
+    G12 = centered_cross(G_pool, ix) if centered else G_pool[ix, :]
+    ov = overlap(G12, V, lam, r, V_full, lam_full, r)
+    shift = cross[:, ix].sum(1) / len(ix) if centered else None
+    rr = retention(cross[:, ix], V, lam, r, hold_norm2, shift=shift)
     return dict(overlap=float(ov.mean()) if len(ov) else float("nan"),
                 overlap_top1=float(ov[0]) if len(ov) else float("nan"),
                 retention=float(rr.mean()),

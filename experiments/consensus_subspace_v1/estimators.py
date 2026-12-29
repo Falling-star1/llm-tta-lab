@@ -28,7 +28,7 @@ def mgp_on_gram(G_centered, n, d, r_max, cross=None, norm2=None, V_full=None, la
     info["rank_cap"] = int(n - 1)
     info["degenerate"] = bool(info["r"] == 0)
     if cross is not None and info["r"] > 0:
-        rr = retention(cross, V, lam, info["r"], norm2)
+        rr = retention(cross, V, lam, info["r"], norm2, shift=cross.sum(1) / n)
         info["retention"] = float(rr.mean())
         if V_full is not None:
             ov = overlap(np.asarray(G_centered, dtype=np.float64), V, lam, info["r"],
@@ -52,16 +52,19 @@ def half_split_retention(G, r, centered=True):
     lam, V = spectrum(G_use)
     cross = G[n:, :n]
     norm2 = np.diag(G)[n:]
-    return float(retention(cross, V, lam, r, norm2).mean())
+    shift = cross.sum(1) / n if centered else None
+    return float(retention(cross, V, lam, r, norm2, shift=shift).mean())
 
 
 def sensitivity_r(G_pool, cross, hold_norm2, r_max=50, centered=True):
     """Holdout retention as a function of the fixed rank r (LCoTTA-style fixed rank)."""
     G_use = centered_from(G_pool)[0] if centered else G_pool
     lam, V = spectrum(G_use)
+    shift = cross.sum(1) / G_pool.shape[0] if centered else None
     out = []
     for r in range(1, r_max + 1):
-        out.append(dict(r=int(r), retention=float(retention(cross, V, lam, r, hold_norm2).mean()),
+        out.append(dict(r=int(r),
+                        retention=float(retention(cross, V, lam, r, hold_norm2, shift=shift).mean()),
                         energy_share=float(lam[:r].sum() / lam.sum())))
     return out
 
@@ -90,11 +93,16 @@ def queue_simulation(G_stream, ks=(10, 25, 50, 100), r=20, step=8, centered=True
             else:
                 G_use = G_w
             lam, V = spectrum(G_use)
-            rr = retention(G_stream[np.arange(t, t + step)][:, ix], V, lam, r_eff, diag[t:t + step])
+            cross_w = G_stream[np.arange(t, t + step)][:, ix]
+            shift = cross_w.sum(1) / k if centered else None
+            rr = retention(cross_w, V, lam, r_eff, diag[t:t + step], shift=shift)
             item = dict(k=int(k), t=int(t), r=int(r_eff), retention=float(rr.mean()))
             if previous is not None:
                 p_ix, p_V, p_lam = previous
-                ov = overlap(G_stream[np.ix_(p_ix, ix)], p_V, p_lam, r_eff, V, lam, r_eff)
+                M = G_stream[np.ix_(p_ix, ix)]
+                if centered:
+                    M = M - M.mean(1, keepdims=True) - M.mean(0, keepdims=True) + M.mean()
+                ov = overlap(M, p_V, p_lam, r_eff, V, lam, r_eff)
                 item["drift_overlap"] = float(ov.mean()) if len(ov) else float("nan")
             previous = (ix, V, lam)
             rows.append(item)

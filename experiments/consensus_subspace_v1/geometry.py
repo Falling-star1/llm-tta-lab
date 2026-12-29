@@ -41,12 +41,17 @@ def centered_from(G):
 
 
 def perp_from(G):
-    """Gram with the common mean direction removed (projection onto mu-perp)."""
-    c = G.sum(1) / G.shape[0]
-    denom = float(c @ c)
-    if not denom > 0:
+    """Gram of the gradients with the common mean direction mu removed.
+
+    c_i = g_i . mu and mu^2 = mean(G), so P g_i = g_i - (c_i/mu^2) mu has Gram
+    G - outer(c, c)/mu^2. Using c.c instead of mu^2 would subtract the wrong direction.
+    """
+    n = G.shape[0]
+    c = G.sum(1) / n
+    mu2 = float(G.sum()) / (n * n)
+    if not mu2 > 0:
         raise ValueError("Zero mean direction")
-    return G - np.outer(c, c) / denom
+    return G - np.outer(c, c) / mu2
 
 
 def spectrum(G):
@@ -117,21 +122,35 @@ def coefficients(M, V, lam, r):
     return (V[:, :r] / np.sqrt(lam[:r])).T @ M
 
 
+def mean_dot(cross):
+    """g_i . mu for each row of cross, where mu is the mean of the n pool gradients."""
+    return np.asarray(cross, dtype=np.float64).sum(1) / cross.shape[1]
+
+
 def split_components(G, c, V, lam, r, centered):
-    """In-subspace / residual inner products of the raw gradients g_i."""
+    """In-subspace / residual inner products of the raw gradients g_i.
+
+    For a centred basis W (V/sqrt(lam)), W^T W = I on mu-perp, so g_i = P g_i + (g_i . mu_hat) mu_hat
+    with P g_i = W (W^T (g_i - mu)). The coefficients therefore need g_i - mu, i.e. G - c,
+    not G itself; omitting that term overstates the projection by (g_i . mu_hat)^2.
+    """
     M = G - c[None, :] if centered else G
     C = coefficients(M, V, lam, r)
     A = C.T @ C
     return C, A, G - A
 
 
-def retention(cross, V, lam, r, norm2):
-    """Squared projection ratio of held-out gradients onto a subspace built from the pool."""
+def retention(cross, V, lam, r, norm2, shift=None):
+    """Squared projection ratio of held-out gradients onto a subspace built from the pool.
+
+    shift: optional per-row (g_i . mu) of the holdout rows, required when the basis is centred.
+    """
     r = clip_rank(lam, r)
     if r == 0:
         return np.zeros(cross.shape[0])
     W = (V[:, :r] / np.sqrt(lam[:r])).T
-    coef = cross @ W.T
+    M = cross - np.asarray(shift)[:, None] if shift is not None else cross
+    coef = M @ W.T
     out = (coef ** 2).sum(1) / np.maximum(norm2, 1e-300)
     if not np.all(np.isfinite(out)) or float(np.max(out)) > 1.001:
         raise ArithmeticError("Retention above 1: rank-deficient subspace")

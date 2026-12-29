@@ -96,8 +96,14 @@ def score_subset(G_pool, V_full, lam_full, r, ix, cross, hold_norm2, centered):
     else:
         G_use = G_sub
     lam, V = spectrum(G_use)
-    ov = overlap(G_pool[ix, :], V, lam, r, V_full, lam_full, r)
-    rr = retention(cross[:, ix], V, lam, r, hold_norm2)
+    if centered:
+        M = G_pool[ix, :]
+        G12 = M - M.mean(1, keepdims=True) - M.mean(0, keepdims=True) + M.mean()
+    else:
+        G12 = G_pool[ix, :]
+    ov = overlap(G12, V, lam, r, V_full, lam_full, r)
+    shift = cross[:, ix].sum(1) / len(ix) if centered else None
+    rr = retention(cross[:, ix], V, lam, r, hold_norm2, shift=shift)
     return dict(overlap=float(ov.mean()) if len(ov) else float("nan"),
                 retention=float(rr.mean()), n=int(len(ix)))
 

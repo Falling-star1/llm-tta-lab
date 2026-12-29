@@ -134,13 +134,15 @@ def group_a(G, pool, hold, diag):
             ("perp", Gp_pool, cross, hold_norm2),
             ("unit", G_unit, cross_unit, unit_norm2)):
         lam, V = geo.spectrum(M)
+        shift = geo.mean_dot(cross) if name == "centered" else None
         out["retention"][name] = {}
         for r in R_LIST:
-            rr = geo.retention(cross_m, V, lam, r, norm_m)
+            rr = geo.retention(cross_m, V, lam, r, norm_m, shift=shift)
             out["retention"][name][str(r)] = float(rr.mean())
     return out, dict(G_pool=G_pool, Gc_pool=Gc_pool, c_pool=c_pool, Gp_pool=Gp_pool,
                      G_unit=G_unit, cross=cross, hold_norm2=hold_norm2,
-                     cross_unit=cross_unit, unit_norm2=unit_norm2)
+                     cross_unit=cross_unit, unit_norm2=unit_norm2,
+                     shift_hold=geo.mean_dot(cross))
 
 
 def group_b(parts, ce):
@@ -246,8 +248,9 @@ def group_d(X, G, G_pool, cross, hold_norm2, offsets, sizes, pool, out_dir, bloc
                                         V_pool, lam_pool)
     out["mgp_global_at_n32"] = est.mgp_on_gram(_center(G_pool[:32, :32]), 32, DIM, 32)
     out["lcotta"] = {}
+    shift_hold = geo.mean_dot(cross)
     for r in (PRIMARY_R, PAPER_R):
-        rr = geo.retention(cross, V_pool, lam_pool, r, hold_norm2)
+        rr = geo.retention(cross, V_pool, lam_pool, r, hold_norm2, shift=shift_hold)
         out["lcotta"][str(r)] = dict(r=int(r), retention=float(rr.mean()))
     out["sensitivity_r"] = est.sensitivity_r(G_pool, cross, hold_norm2, centered=True)
     out["sensitivity_r_raw"] = est.sensitivity_r(G_pool, cross, hold_norm2, centered=False)
