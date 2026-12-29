@@ -428,10 +428,10 @@ def write_report(out, R):
     lines.append("")
     lines.append("### 队列模拟（θ₀ 固定）")
     lines.append("")
-    lines.append("| k | 窗口数 | 覆盖均值 | 覆盖最小 | 覆盖最大 | 相邻窗口重合均值 |")
-    lines.append("|---:|---:|---:|---:|---:|---:|")
+    lines.append("| k | 实际秩 | 窗口数 | 覆盖均值 | 覆盖最小 | 覆盖最大 | 相邻窗口重合均值 |")
+    lines.append("|---:|---:|---:|---:|---:|---:|---:|")
     for k, item in d["queue"].items():
-        lines.append(f"| {k} | {item['windows']} | {item['retention_mean']:.4f} | "
+        lines.append(f"| {k} | {item['rank']} | {item['windows']} | {item['retention_mean']:.4f} | "
                      f"{item['retention_min']:.4f} | {item['retention_max']:.4f} | "
                      f"{item['drift_mean']:.4f} |")
     lines.append("")

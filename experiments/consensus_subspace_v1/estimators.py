@@ -67,11 +67,18 @@ def sensitivity_r(G_pool, cross, hold_norm2, r_max=50, centered=True):
 
 
 def queue_simulation(G_stream, ks=(10, 25, 50, 100), r=20, step=8, centered=True):
-    """Fixed-theta estimator behaviour: build U from the last k gradients, score the next block."""
+    """Fixed-theta estimator behaviour: build U from the last k gradients, score the next block.
+
+    A centred window of k gradients spans rank at most k-1, so the requested rank is
+    clipped to the window's rank: a real estimator would return a degenerate basis instead.
+    """
     n = G_stream.shape[0]
     diag = np.diag(G_stream)
     rows = []
     for k in ks:
+        r_eff = min(r, k - 1 if centered else k)
+        if r_eff < 1:
+            continue
         previous = None
         for t in range(k, n - step + 1, step):
             ix = np.arange(t - k, t)
@@ -83,11 +90,11 @@ def queue_simulation(G_stream, ks=(10, 25, 50, 100), r=20, step=8, centered=True
             else:
                 G_use = G_w
             lam, V = spectrum(G_use)
-            rr = retention(G_stream[np.arange(t, t + step)][:, ix], V, lam, r, diag[t:t + step])
-            item = dict(k=int(k), t=int(t), retention=float(rr.mean()))
+            rr = retention(G_stream[np.arange(t, t + step)][:, ix], V, lam, r_eff, diag[t:t + step])
+            item = dict(k=int(k), t=int(t), r=int(r_eff), retention=float(rr.mean()))
             if previous is not None:
                 p_ix, p_V, p_lam = previous
-                ov = overlap(G_stream[np.ix_(p_ix, ix)], p_V, p_lam, r, V, lam, r)
+                ov = overlap(G_stream[np.ix_(p_ix, ix)], p_V, p_lam, r_eff, V, lam, r_eff)
                 item["drift_overlap"] = float(ov.mean()) if len(ov) else float("nan")
             previous = (ix, V, lam)
             rows.append(item)
@@ -100,7 +107,8 @@ def summarise_queue(rows):
         sel = [r for r in rows if r["k"] == k]
         ret = np.array([r["retention"] for r in sel], dtype=np.float64)
         drift = np.array([r["drift_overlap"] for r in sel if "drift_overlap" in r], dtype=np.float64)
-        out[str(k)] = dict(windows=len(sel), retention_mean=float(ret.mean()),
+        out[str(k)] = dict(windows=len(sel), rank=int(sel[0]["r"]),
+                           retention_mean=float(ret.mean()),
                            retention_min=float(ret.min()), retention_max=float(ret.max()),
                            drift_mean=float(drift.mean()) if len(drift) else float("nan"),
                            drift_min=float(drift.min()) if len(drift) else float("nan"))
