@@ -1,0 +1,161 @@
+"""Dual-space (n x n) geometry for per-sample gradients. Never forms d x d objects."""
+
+import math
+
+import numpy as np
+
+
+def gram(X, dtype="float32"):
+    """X: (n, d) float32 array or memmap. Returns (n, n) Gram in the requested dtype."""
+    A = np.asarray(X, dtype=np.float32)
+    G = A @ A.T
+    return G.astype(dtype)
+
+
+def numeric_gate(X, G, pairs=512, seed=20261229, tol=1e-5):
+    """Recompute random Gram entries in float64 and report the worst relative deviation."""
+    n = G.shape[0]
+    rng = np.random.default_rng(seed)
+    i = rng.integers(0, n, pairs)
+    j = rng.integers(0, n, pairs)
+    worst = 0.0
+    scale = float(np.max(np.abs(G)))
+    for a, b in zip(i, j):
+        x = np.asarray(X[a], dtype=np.float64)
+        y = np.asarray(X[b], dtype=np.float64)
+        ref = float(x @ y)
+        worst = max(worst, abs(ref - float(G[a, b])))
+    rel = worst / scale if scale > 0 else float("inf")
+    if rel > tol:
+        raise ArithmeticError(f"Gram numeric gate failed: {rel:.3e}")
+    return dict(pairs=int(pairs), max_abs=worst, scale=scale, relative=rel)
+
+
+def centered_from(G):
+    """Gc = (X - mu)(X - mu)^T from G alone. c_i = x_i . mu."""
+    n = G.shape[0]
+    c = G.sum(1) / n
+    m = float(G.sum()) / (n * n)
+    Gc = G - c[:, None] - c[None, :] + m
+    return Gc, c
+
+
+def perp_from(G):
+    """Gram with the common mean direction removed (projection onto mu-perp)."""
+    c = G.sum(1) / G.shape[0]
+    denom = float(c @ c)
+    if not denom > 0:
+        raise ValueError("Zero mean direction")
+    return G - np.outer(c, c) / denom
+
+
+def spectrum(G):
+    lam, V = np.linalg.eigh(np.asarray(G, dtype=np.float64))
+    lam = np.maximum(lam[::-1], 0.0)
+    return lam, V[:, ::-1].copy()
+
+
+def energy_share(lam, k):
+    total = float(lam.sum())
+    if not total > 0:
+        return float("nan")
+    return float(lam[:min(k, len(lam))].sum() / total)
+
+
+def effective_rank(lam):
+    pos = lam[lam > 0]
+    if not len(pos):
+        return float("nan")
+    p = pos / pos.sum()
+    return float(np.exp(-(p * np.log(p)).sum()))
+
+
+def mp_median(gamma, points=20001):
+    """Median of the non-zero part of the Marchenko-Pastur law with ratio gamma=d/n."""
+    if not gamma > 0:
+        raise ValueError("gamma must be positive")
+    lo = (1.0 - math.sqrt(gamma)) ** 2
+    hi = (1.0 + math.sqrt(gamma)) ** 2
+    if not hi > lo:
+        return float("nan")
+    th = np.linspace(0.0, math.pi / 2, points)
+    t = lo + (hi - lo) * np.sin(th) ** 2
+    dt = 2.0 * (hi - lo) * np.sin(th) * np.cos(th)
+    dens = (np.sqrt(np.maximum((hi - t) * (t - lo), 0.0))
+            / (2.0 * math.pi * gamma * np.maximum(t, 1e-300)) * dt)
+    cdf = np.cumsum(dens)
+    total = float(cdf[-1])
+    if not total > 0:
+        return float("nan")
+    return float(np.interp(0.5, cdf / total, t))
+
+
+def mp_rank(lam_gram, n, d, r_max):
+    """MGP bulk-edge rank estimate on the eigenvalues of a (centred) n x n Gram."""
+    gamma = d / n
+    m = mp_median(gamma)
+    lam = np.maximum(np.asarray(lam_gram, dtype=np.float64), 0.0) / n
+    med = float(np.median(lam))
+    sigma2 = med / m if m > 0 else float("nan")
+    tau = sigma2 * (1.0 + math.sqrt(gamma)) ** 2
+    spikes = int((lam > tau).sum()) if tau > 0 else 0
+    return dict(gamma=float(gamma), m_gamma=m, median_lambda=med, sigma2=float(sigma2),
+                tau=float(tau), spikes=spikes, r_max=int(r_max), r=int(min(r_max, spikes)))
+
+
+def clip_rank(lam, r, rel=1e-12):
+    top = float(lam[0]) if len(lam) else 0.0
+    if not top > 0:
+        return 0
+    return int(min(r, int((lam > top * rel).sum()), len(lam)))
+
+
+def coefficients(M, V, lam, r):
+    r = clip_rank(lam, r)
+    if r == 0:
+        return np.zeros((0, M.shape[1]))
+    return (V[:, :r] / np.sqrt(lam[:r])).T @ M
+
+
+def split_components(G, c, V, lam, r, centered):
+    """In-subspace / residual inner products of the raw gradients g_i."""
+    M = G - c[None, :] if centered else G
+    C = coefficients(M, V, lam, r)
+    A = C.T @ C
+    return C, A, G - A
+
+
+def retention(cross, V, lam, r, norm2):
+    """Squared projection ratio of held-out gradients onto a subspace built from the pool."""
+    r = clip_rank(lam, r)
+    if r == 0:
+        return np.zeros(cross.shape[0])
+    W = (V[:, :r] / np.sqrt(lam[:r])).T
+    coef = cross @ W.T
+    return (coef ** 2).sum(1) / np.maximum(norm2, 1e-300)
+
+
+def overlap(G12, V1, lam1, r1, V2, lam2, r2):
+    """Squared cosines of the principal angles between two subspaces."""
+    r1, r2 = clip_rank(lam1, r1), clip_rank(lam2, r2)
+    if r1 == 0 or r2 == 0:
+        return np.zeros(0)
+    W1 = (V1[:, :r1] / np.sqrt(lam1[:r1])).T
+    W2 = (V2[:, :r2] / np.sqrt(lam2[:r2])).T
+    s = np.linalg.svd(W1 @ G12 @ W2.T, compute_uv=False)
+    return np.sort(np.minimum(s ** 2, 1.0))[::-1]
+
+
+def gini(values):
+    x = np.sort(np.asarray(values, dtype=np.float64))
+    n = len(x)
+    if n == 0 or not x.sum() > 0:
+        return float("nan")
+    idx = np.arange(1, n + 1)
+    return float((2.0 * (idx * x).sum() / (n * x.sum())) - (n + 1.0) / n)
+
+
+def eff_samples(shares):
+    s = np.asarray(shares, dtype=np.float64)
+    s = s[s > 0]
+    return float(1.0 / (s ** 2).sum()) if len(s) else float("nan")
