@@ -104,7 +104,7 @@ def flatten(params, scale, factor):
         part = p.grad.detach().double() / scale * factor
         if not torch.isfinite(part).all() or not torch.count_nonzero(part):
             raise ArithmeticError("Nonfinite or all-zero block " + name)
-        parts.append(part.float().cpu().numpy())
+        parts.append(part.reshape(-1).float().cpu().numpy())
     return np.concatenate(parts, 0)
 
 
