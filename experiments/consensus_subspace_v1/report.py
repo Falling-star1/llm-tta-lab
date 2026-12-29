@@ -128,10 +128,12 @@ def group_a(G, pool, hold, diag):
             out["halves"][name][str(k)] = float(ov.mean()) if len(ov) else float("nan")
 
     out["retention"] = {}
+    mu2 = float(G_pool.sum()) / (n * n)
+    cross_perp = cross - np.outer(geo.mean_dot(cross), c_pool) / mu2
     for name, M, cross_m, norm_m in (
             ("raw", G_pool, cross, hold_norm2),
             ("centered", Gc_pool, cross, hold_norm2),
-            ("perp", Gp_pool, cross, hold_norm2),
+            ("perp", Gp_pool, cross_perp, hold_norm2),
             ("unit", G_unit, cross_unit, unit_norm2)):
         lam, V = geo.spectrum(M)
         shift = geo.mean_dot(cross) if name == "centered" else None
