@@ -143,7 +143,6 @@ def group_a(G, pool, hold, diag):
                      cross_unit=cross_unit, unit_norm2=unit_norm2)
 
 
-def group_b(G_pool, c_pool, cross, hold_norm2, ce):
 def group_b(parts, ce):
     G_pool = parts["G_pool"]
     c_pool = parts["c_pool"]
