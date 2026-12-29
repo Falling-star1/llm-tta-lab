@@ -12,7 +12,7 @@ os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"
 
 from contracts import STAGES, canonical, read, save, selected, sha  # noqa: E402
 
-SOURCES = ("PROTOCOL.md", "run.py", "capture.py", "contracts.py", "geometry.py",
+SOURCES = ("PROTOCOL.md", "README.md", "run.py", "capture.py", "contracts.py", "geometry.py",
            "attribution.py", "features.py", "estimators.py", "report.py")
 COLLECT_INPUTS = {"settings.json", "gradients.npy", "samples.jsonl", "checks.jsonl",
                   "parameters.json", "final.json", "block_norms.npy", "block_layout.json"}
